@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ND-26 SMB — Download files from your PC</title>
+<!--
+  ND-26 SMB · web v9 (2026-12-09), open-source edition (2026-12-16): personal defaults removed; Device ID, PC address, username and share are filled in by the user and remembered on their phone. — folder view like Windows / a phone file app: big file tiles, tap a file to download it, tap a folder to open it.
+  Standalone SMB-only page for the nd-26-smb firmware. No video panels.
+  Needs ./ayame.js next to this file (same Ayame signaling library the
+  nanodo video page uses). No other vendor files needed — no MQTT.
+  Flow: connect to the nanodo (WebRTC data channel only) -> connect to a
+  Windows shared folder through the nanodo -> browse -> download.
+  Downloads are read-only and confined to the one shared folder.
+-->
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    margin: 0; background: #f2f4f7; color: #1c2330; line-height: 1.45; }
+  header { background: #0d2454; color: #fff; padding: 18px 20px; }
+  header h1 { margin: 0; font-size: 22px; }
+  header h1 .ver { font-size: 12px; background: #4a7bd4; border-radius: 10px;
+    padding: 2px 8px; vertical-align: middle; margin-left: 8px; }
+  header p { margin: 6px 0 0; color: #c9d6ef; font-size: 14px; }
+  main { max-width: 560px; margin: 0 auto; padding: 12px; }
+  @media (max-width: 600px){ header h1 { font-size: 20px; } .card { padding: 14px; } }
+  .card { background: #fff; border: 1px solid #dfe4ea; border-radius: 10px;
+    padding: 16px; margin-bottom: 14px; }
+  .card h2 { margin: 0 0 4px; font-size: 17px; }
+  .card p.note, p.note { color: #5a6b80; font-size: 13px; margin: 6px 0; }
+  label { display: block; font-size: 13px; font-weight: 600; margin: 10px 0 3px; }
+  input { width: 100%; padding: 12px 10px; font-size: 16px;
+    border: 1px solid #c3ccd8; border-radius: 6px; }
+  input:disabled { background: #eef1f4; color: #7a8798; }
+  .fields { display: flex; gap: 10px; }
+  .fields > div { flex: 1; min-width: 0; }
+  .row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  button { padding: 13px 18px; font-size: 16px; border-radius: 8px; cursor: pointer; }
+  button.primary { width: 100%; }
+    border: 1px solid #c3ccd8; background: #fff; color: #1c2330; }
+  button.primary { background: #0d2454; border-color: #0d2454; color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  .status { margin-top: 10px; font-size: 13px; color: #33415a; }
+  .status.ok { color: #177245; }
+  .status.bad { color: #b3261e; }
+  #pcSMBFiles { margin-top: 8px; }
+  #pcSMBFiles .filerow { display: flex; gap: 8px; align-items: center;
+    justify-content: space-between; padding: 7px 4px; border-top: 1px solid #e2e7ed; }
+  #pcSMBFiles .filerow button { padding: 10px 14px; font-size: 15px; }
+  progress { width: 100%; display: none; margin-top: 10px; }
+  pre#log { background: #101828; color: #d7e3f4; font-size: 12px; padding: 10px;
+    border-radius: 6px; max-height: 180px; overflow: auto; white-space: pre-wrap;
+    word-break: break-word; }
+  ol.steps { margin: 8px 0 0; padding-left: 20px; font-size: 14px; }
+  ol.steps li { margin: 4px 0; }
+  .crumb { font-size: 15px; font-weight: 600; color: #0d2454; margin: 12px 0 4px; }
+  .folderview { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 8px; }
+  .tile { background: #f7f9fc; border: 1px solid #dfe4ea; border-radius: 10px; padding: 14px 10px 12px;
+    text-align: center; cursor: pointer; }
+  .tile:active { background: #e8eef7; }
+  .tile svg { width: 44px; height: 44px; display: block; margin: 0 auto 8px; }
+  .tile .fname { font-size: 14px; font-weight: 600; word-break: break-all; }
+  .tile .fsize { font-size: 12px; color: #5a6b80; margin-top: 3px; }
+  .tile.downloading { opacity: .55; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ND-26 SMB <span class="ver">web v9</span></h1>
+  <p>Get files from your Windows PC, through your nanodo.</p>
+</header>
+<main>
+
+<section class="card">
+  <h2>1 · Connect to your nanodo</h2>
+  <label for="fDevice">Your nanodo Device ID</label>
+  <input id="fDevice" value="" placeholder="Shown on the nanodo OLED, e.g. 18561c0f0143c" autocomplete="off">
+  <p class="note">Power on the nanodo and read the Device ID from its OLED screen. Your phone remembers it after the first time.</p>
+  <input id="fSignal" type="hidden" value="wss://agent.nanodo.ai/signaling">
+  <div class="row">
+    <button id="btnConnect" type="button" class="primary">Connect</button>
+    <button id="btnDisconnect" type="button" disabled style="display:none">Disconnect</button>
+  </div>
+  <p id="connStatus" class="status">Not connected.</p>
+</section>
+
+<section class="card" aria-labelledby="pcSMBTitle">
+  <h2 id="pcSMBTitle">2 · Your Windows shared folder</h2>
+  <p class="note">Share a folder on your PC first (right-click the folder, Give access to, share it). The nanodo only reads your files.</p>
+  <label for="pcSMBHost">PC address</label>
+  <input id="pcSMBHost" value="" placeholder="e.g. 192.168.1.50" autocomplete="off">
+  <label for="pcSMBUser">Windows username</label>
+  <input id="pcSMBUser" value="" placeholder="Your Windows sign-in name" autocomplete="off">
+  <label for="pcSMBShare">Folder you shared</label>
+  <input id="pcSMBShare" value="" placeholder="e.g. MyShare" autocomplete="off">
+  <div id="pwRow">
+    <label for="pcSMBPassword">Windows password</label>
+    <input id="pcSMBPassword" type="password" autocomplete="current-password">
+    <p class="note">Fill it once — your phone remembers it after that.</p>
+  </div>
+  <p class="note" id="pwSaved" style="display:none">Password remembered on this phone.</p>
+  <div class="row">
+    <button id="pcSMBConnect" type="button" class="primary" disabled>Show my files</button>
+    <button id="pcSMBDisconnect" type="button" disabled style="display:none">Disconnect</button>
+  </div>
+  <p id="pcSMBStatus" class="status" role="status">Connect to your nanodo first. Your password is sent over WebRTC and kept in the nanodo memory for this session only — it is cleared when you disconnect.</p>
+  <input id="pcSMBPath" type="hidden" value=".">
+  <p class="note" id="curFolder" style="display:none"></p>
+  <button id="pcSMBUp" type="button" disabled style="display:none">Up one folder</button>
+  <button id="pcSMBBrowse" type="button" disabled style="display:none">Open folder</button>
+  <div id="crumb" class="crumb" style="display:none"></div>
+  <div id="pcSMBFiles" class="folderview" role="list" aria-label="PC shared files"></div>
+  <button id="pcSMBDownload" type="button" class="primary" disabled style="display:none">Download selected file</button>
+  <button id="pcSMBDownloadCancel" type="button" disabled style="display:none">Cancel</button>
+  <progress id="pcSMBProgress" max="100" value="0" style="display:none"></progress>
+  <p id="pcSMBDownloadStatus" class="status" role="status"></p>
+</section>
+
+
+
+</main>
+<script src="./ayame.js"></script>
+<script>
+'use strict';
+/* ND-26 SMB web v9 — SMB only. Data channel only, no video, no MQTT. */
+
+var $ = function(id){ return document.getElementById(id); };
+function logLine(tag, msg){
+  var el = $('log');
+  if(!el){ return; }
+  var line = '[' + tag + '] ' + msg;
+  el.textContent += (el.textContent ? '\n' : '') + line;
+  el.scrollTop = el.scrollHeight;
+}
+function setConnStatus(text, kind){
+  var el = $('connStatus');
+  el.textContent = text;
+  el.className = 'status' + (kind ? ' ' + kind : '');
+}
+function fileSize(n){
+  var b = Number(n) || 0;
+  return b > 1048576 ? (b / 1048576).toFixed(2) + ' MB' : Math.round(b / 1024) + ' KB';
+}
+function xferId(){
+  return 'web' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+function saveBlob(blob, name){
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
+/* ---------- session: Ayame signaling + WebRTC data channel ---------- */
+var sess = { conn:null, dc:null, connAt:0 };
+
+/* v9 auto-reconnect: iOS Safari suspends the page in the background and
+   closes the WebSocket/WebRTC data channel. It cannot be kept alive there,
+   so on return we silently reconnect and sign back in to the same share.
+   wantReconnect is true once the data channel has ever opened; it is set
+   false ONLY by the explicit Disconnect buttons. savedSMB holds the last
+   share login (in memory only) so nothing has to be retyped. */
+var wantReconnect = false;
+var savedSMB = null;          /* {host, share, user, pass, path} or null */
+var autoRelistPath = null;    /* folder to re-list after an auto re-login */
+var reconnectTimer = null;
+var reconnectDelay = 1000;    /* backoff: 1s, 2s, 4s, cap 10s */
+
+function noteInterruptedDownload(){
+  if(!xfer.dl){ return; }
+  xfer.dl = null;
+  xferNote('Download was interrupted when the page went to the background \u2014 tap the file again to download it.');
+  syncFileTransferButtons();
+}
+
+function scheduleReconnect(){
+  if(!wantReconnect || reconnectTimer){ return; }
+  var d = reconnectDelay;
+  reconnectDelay = Math.min(reconnectDelay * 2, 10000);
+  reconnectTimer = setTimeout(function(){
+    reconnectTimer = null;
+    if(!wantReconnect){ return; }
+    if(sess.dc && sess.dc.readyState === 'open'){ reconnectDelay = 1000; return; }
+    connectSession();
+    setTimeout(function(){
+      if(wantReconnect && !(sess.dc && sess.dc.readyState === 'open')){ scheduleReconnect(); }
+    }, 6000);
+  }, d);
+}
+
+function tryReconnectNow(){
+  if(!wantReconnect){ return; }
+  if(sess.dc && sess.dc.readyState === 'open'){ reconnectDelay = 1000; return; }
+  if(reconnectTimer){ clearTimeout(reconnectTimer); reconnectTimer = null; }
+  reconnectDelay = 1000;
+  connectSession();
+  setTimeout(function(){
+    if(wantReconnect && !(sess.dc && sess.dc.readyState === 'open')){ scheduleReconnect(); }
+  }, 6000);
+}
+
+function stopReconnect(){
+  wantReconnect = false;
+  savedSMB = null;
+  autoRelistPath = null;
+  reconnectDelay = 1000;
+  if(reconnectTimer){ clearTimeout(reconnectTimer); reconnectTimer = null; }
+}
+
+/* Called when the data channel opens (first connect or auto-reconnect).
+   On an auto-reconnect after a share was connected, sign back in to the
+   same share with the saved params; the pc_smb_connected handler then
+   re-lists autoRelistPath (the folder the user was in). */
+function dcOpened(ch){
+  wantReconnect = true;
+  reconnectDelay = 1000;
+  setConnStatus('Connected to the nanodo. Data channel open.', 'ok');
+  $('btnDisconnect').disabled = false;
+  setDataGates(true);
+  logLine('sys', 'datachannel ' + ch.label + ' open');
+  if(savedSMB && pcSMBConnected){
+    autoRelistPath = savedSMB.path || '.';
+    pcSMBConnecting = true;
+    setPCSMBStatus('Reconnected \u2014 signing back in to ' + savedSMB.host + ' / ' + savedSMB.share + '\u2026');
+    sendPCSMB('pc_smb_connect', { host: savedSMB.host, share: savedSMB.share,
+      rootPath: '.', domain: '', username: savedSMB.user, password: savedSMB.pass });
+  }
+}
+
+/* Transient drop (not a user Disconnect): keep the file list and the
+   password field, keep the saved share params, and reconnect quietly. */
+function handleTransientDrop(where){
+  noteInterruptedDownload();
+  $('btnConnect').disabled = false; /* keep manual retry available; auto-reconnect still runs, connectSession() guards double-connects */
+  setConnStatus('Connection dropped while you were away \u2014 reconnecting\u2026');
+  setPCSMBStatus('Connection dropped while you were away \u2014 reconnecting\u2026');
+  logLine('sys', where + ' dropped, auto-reconnecting');
+  scheduleReconnect();
+}
+
+function connectSession(){
+  if(sess.conn){
+    var dcOpen = !!(sess.dc && sess.dc.readyState === 'open');
+    var fresh = sess.connAt && (Date.now() - sess.connAt) < 6000;
+    if(dcOpen || fresh){ logLine('sys', 'session already open, reusing it'); return; }
+    logLine('sys', 'session is stale, dropping it before reconnecting');
+    try { sessTeardown(); } catch(e){}
+  }
+  var device = $('fDevice').value.trim();
+  if(!device){ setConnStatus('Enter the Device ID shown on the nanodo screen.', 'bad'); return; }
+  var ws = $('fSignal').value.trim() || 'wss://agent.nanodo.ai/signaling';
+  if(!window.Ayame || !window.Ayame.connection){
+    setConnStatus('Signaling library (ayame.js) did not load.', 'bad');
+    logLine('err', 'Ayame SDK missing');
+    return;
+  }
+  var room = device + '.rtc';
+  var options = JSON.parse(JSON.stringify(window.Ayame.defaultOptions || {}));
+  options.video = options.video || {};
+  options.audio = options.audio || {};
+  options.video.direction = 'recvonly';
+  options.audio.direction = 'recvonly';
+  options.clientId = 'web' + Math.floor(Math.random() * 1e9);
+  var conn = null;
+  try {
+    /* This page only needs the data channel. The nanodo holds the sendonly
+       seat in the room, so joining as sendonly would be rejected. */
+    conn = window.Ayame.connection(ws, room, options, false);
+  } catch(err){
+    setConnStatus('Could not start the connection: ' + err, 'bad');
+    logLine('err', 'Ayame.connection threw: ' + err);
+    return;
+  }
+  sess.conn = conn;
+  sess.connAt = Date.now();
+  setConnStatus('Connecting to ' + device + '…');
+  logLine('sys', 'connecting, room ' + room);
+  $('btnConnect').disabled = true;
+  function current(){ return sess.conn === conn; }
+  conn.on('open', function(){
+    if(!current()){ return; }
+    logLine('sys', 'signaling open, room ' + room);
+    conn.createDataChannel('WEBDC').then(function(ch){
+      if(current()){ bindDc(ch); }
+    }).catch(function(err){ logLine('err', 'createDataChannel failed: ' + err); });
+  });
+  conn.on('datachannel', function(ch){
+    if(!current()){ return; }
+    logLine('sys', 'remote datachannel');
+    if(!sess.dc){ bindDc(ch); }
+  });
+  conn.on('disconnect', function(){
+    if(!current()){ return; }
+    logLine('sys', 'signaling disconnected');
+    sess.conn = null; sess.dc = null;
+    setDataGates(false);
+    if(wantReconnect){ handleTransientDrop('signaling'); return; }
+    setConnStatus('Disconnected.', 'bad');
+    resetPCSMBState('Connection closed.');
+    $('btnConnect').disabled = false;
+    $('btnDisconnect').disabled = true;
+  });
+  conn.connect(null).then(function(){
+    logLine('sys', 'webrtc connect() ok');
+  }).catch(function(err){
+    logLine('err', 'webrtc connect failed: ' + err);
+    setConnStatus('Connection failed: ' + err, 'bad');
+    if(sess.conn === conn){ sess.conn = null; }
+    try { conn.disconnect(); } catch(e){}
+    $('btnConnect').disabled = false;
+  });
+}
+
+function sessTeardown(){
+  if(sess.conn){ try { sess.conn.disconnect(); } catch(e){} }
+  sess.conn = null; sess.dc = null;
+  setDataGates(false);
+}
+
+function disconnectSession(){
+  stopReconnect();
+  resetPCSMBState('Disconnected from PC share.');
+  sessTeardown();
+  setConnStatus('Not connected.');
+  $('btnConnect').disabled = false;
+  $('btnDisconnect').disabled = true;
+  logLine('sys', 'disconnected');
+}
+
+function bindDc(ch){
+  if(!ch){ return; }
+  sess.dc = ch;
+  ch.onopen = function(){ dcOpened(ch); };
+  ch.onclose = function(){
+    setDataGates(false);
+    logLine('sys', 'datachannel closed');
+    sess.dc = null;
+    if(wantReconnect){ handleTransientDrop('data channel'); return; }
+    setConnStatus('Data channel closed.', 'bad');
+    resetPCSMBState('Connection closed.');
+  };
+  ch.onmessage = onDcMessage;
+  if(ch.readyState === 'open'){ dcOpened(ch); }
+  logLine('sys', 'datachannel bound: ' + ch.label + ' ' + ch.readyState);
+}
+
+/* The Connect-to-share button is only usable while the data channel is open. */
+function setDataGates(on){
+  $('pcSMBConnect').disabled = !on || pcSMBConnected;
+  if(!on){
+    $('pcSMBDisconnect').disabled = true;
+    $('pcSMBBrowse').disabled = true;
+    $('pcSMBUp').disabled = true;
+  }
+  syncFileTransferButtons();
+}
+
+/* ---------- data-channel dispatch ---------- */
+function onDcMessage(ev){
+  var txt = ev.data;
+  if(txt instanceof ArrayBuffer){
+    var head = new Uint8Array(txt, 0, Math.min(4, txt.byteLength));
+    /* file download frames: 0xFD 'N' 'D' '1' */
+    if(head.length === 4 && head[0] === 0xFD && head[1] === 0x4E && head[2] === 0x44 && head[3] === 0x31){
+      onDownloadFrame(txt);
+      return;
+    }
+    try { txt = new TextDecoder('utf-8').decode(txt); } catch(e){ txt = String(txt); }
+  }
+  var obj = null;
+  try { obj = JSON.parse(txt); } catch(e){}
+  if(!obj){ logLine('evt', String(txt).slice(0, 200)); return; }
+  if(obj.cmd && obj.cmd.indexOf('pc_smb_') === 0){ receivePCSMBMessage(obj); return; }
+  if(handleXfer(obj)){ return; }
+  logLine('evt', (obj.cmd || obj.type || 'msg') + ' ' + JSON.stringify(obj).slice(0, 180));
+}
+
+/* ---------- file download (board -> browser, 32 KB frames) ---------- */
+var xfer = { dl:null };
+
+function xferNote(t){
+  var el = $('pcSMBDownloadStatus');
+  if(el){ el.textContent = t; }
+  var bar = $('pcSMBProgress');
+  if(xfer.dl && xfer.dl.total){
+    bar.style.display = 'block';
+    bar.value = Math.round(xfer.dl.seq / xfer.dl.total * 100);
+  } else if(!xfer.dl){
+    bar.style.display = 'none';
+    bar.value = 0;
+  }
+}
+
+function onDownloadFrame(buf){
+  var t = xfer.dl;
+  if(!t){ return; }
+  var dv = new DataView(buf);
+  var seq = dv.getUint32(4, false);
+  t.parts.push(new Uint8Array(buf, 8));
+  t.seq++;
+  if(t.seq % 8 === 0 || (t.total && t.seq >= t.total)){
+    if(sess.dc){ sess.dc.send(JSON.stringify({ cmd:'file_download_ack', transferId:t.id, nextSeq:t.seq })); }
+  }
+  if(t.seq % 40 === 0 || (t.total && t.seq >= t.total)){
+    xferNote('Downloading ' + t.name + ' · ' + fileSize(t.seq * 32 * 1024) + ' of ' + fileSize(t.size));
+  }
+}
+
+function handleXfer(o){
+  var cmd = o.cmd || '';
+  if(cmd === 'file_download_start'){
+    xfer.dl = { id:o.transferId, seq:0, size:o.size, name:o.name || 'download.bin',
+      parts:[], total:Math.ceil(o.size / (o.chunkSize || 32768)) };
+    if(sess.dc){ sess.dc.send(JSON.stringify({ cmd:'file_download_ready', transferId:o.transferId })); }
+    xferNote('Receiving ' + o.name + ' · ' + fileSize(o.size));
+    return true;
+  }
+  if(cmd === 'file_download_end'){
+    if(sess.dc){ sess.dc.send(JSON.stringify({ cmd:'file_download_complete', transferId:o.transferId })); }
+    xferNote('Assembling ' + (xfer.dl ? xfer.dl.name : '') + ' · ' + (o.chunks || 0) + ' chunks');
+    return true;
+  }
+  if(cmd === 'file_download_done'){
+    var t = xfer.dl;
+    if(t && t.parts.length){
+      var blob = new Blob(t.parts, { type:'application/octet-stream' });
+      saveBlob(blob, t.name);
+      xferNote('Saved ' + t.name + ' · ' + fileSize(blob.size));
+      logLine('sys', 'download saved ' + t.name + ' ' + blob.size + ' bytes');
+    }
+    xfer.dl = null;
+    xferNote('Download finished.');
+    syncFileTransferButtons();
+    return true;
+  }
+  if(cmd === 'file_download_error'){
+    xferNote('Download failed · ' + plainSmbError(o.error || 'unknown'));
+    logLine('err', 'file_download_error ' + (o.error || ''));
+    xfer.dl = null;
+    syncFileTransferButtons();
+    return true;
+  }
+  return false;
+}
+
+function cancelDownload(){
+  var t = xfer.dl;
+  if(!t){ return; }
+  if(sess.dc){
+    try { sess.dc.send(JSON.stringify({ cmd:'file_download_cancel', transferId:t.id })); } catch(e){}
+  }
+  xfer.dl = null;
+  xferNote('Download cancelled.');
+  syncFileTransferButtons();
+}
+
+/* ---------- SMB panel ---------- */
+var pcSMBConnected = false;
+var pcSMBConnecting = false;
+var pcSMBSelectedFile = null;
+var pcSMBEntries = [];
+
+var SMB_ERROR_TEXT = {
+  invalid_settings: 'Check the PC address, share name, folder, and username — one of them is missing or not valid.',
+  download_in_progress: 'A download is already running. Wait for it to finish, or cancel it first.',
+  pc_unreachable_or_smb_blocked: 'Could not reach the PC. Check the address, make sure the PC is on and on the same home network, and that Windows file sharing is on.',
+  smb_authentication_or_negotiation_failed: 'The PC refused the sign-in. Check the username and password.',
+  share_unavailable_or_access_denied: 'The share was not found, or this user has no access to it. Check the share name and the sharing settings on the PC.',
+  test_folder_unavailable_or_not_a_directory: 'The folder inside the share was not found. Check the folder name.',
+  invalid_path: 'That folder path is not valid.',
+  not_connected: 'Connect to the share first.',
+  path_outside_test_folder: 'You can only open folders inside the shared folder.',
+  directory_unavailable: 'That folder could not be opened.'
+};
+function plainSmbError(code){
+  var c = String(code || 'unknown');
+  if(SMB_ERROR_TEXT[c]){ return SMB_ERROR_TEXT[c]; }
+  return c.replace(/_/g, ' ') + '.';
+}
+
+function setPCSMBStatus(text){
+  var el = $('pcSMBStatus');
+  el.textContent = text;
+  el.className = 'status';
+}
+function setPCSMBDownloadStatus(text, progress){
+  var el = $('pcSMBDownloadStatus');
+  el.textContent = text;
+  var bar = $('pcSMBProgress');
+  bar.style.display = Number.isFinite(progress) ? 'block' : 'none';
+  if(Number.isFinite(progress)){ bar.value = Math.max(0, Math.min(100, progress)); }
+}
+function syncFileTransferButtons(){
+  var busy = !!xfer.dl;
+  $('pcSMBDownload').disabled = busy || !pcSMBConnected || !pcSMBSelectedFile;
+  $('pcSMBDownloadCancel').disabled = !busy;
+}
+
+function sendPCSMB(command, fields){
+  if(!sess.dc || sess.dc.readyState !== 'open'){ setPCSMBStatus('Connect to your nanodo first.'); return false; }
+  var msg = { cmd: command };
+  for(var k in fields){ msg[k] = fields[k]; }
+  sess.dc.send(JSON.stringify(msg));
+  return true;
+}
+
+function receivePCSMBMessage(message){
+  if(message.cmd === 'pc_smb_connected'){
+    pcSMBConnected = true;
+    pcSMBConnecting = false;
+    $('pcSMBConnect').disabled = true;
+    $('pcSMBDisconnect').disabled = false;
+    $('pcSMBBrowse').disabled = false;
+    $('pcSMBUp').disabled = false;
+    $('pcSMBPassword').value = '';
+    savePCDetails();
+    setPCSMBStatus('Connected. These are your shared files.');
+    if(autoRelistPath){ var p = autoRelistPath; autoRelistPath = null; listPCSMBDirectory(p); }
+    else { listPCSMBDirectory('.'); }
+    return;
+  }
+  if(message.cmd === 'pc_smb_disconnected'){
+    resetPCSMBState('Disconnected from PC share.');
+    return;
+  }
+  if(message.cmd === 'pc_smb_directory'){
+    var dir = String(message.path || '.');
+    if(savedSMB){ savedSMB.path = dir; }
+    $('pcSMBPath').value = dir;
+    var cf = $('curFolder');
+    if(cf){ cf.style.display = ''; cf.textContent = 'Folder: ' + (dir === '.' ? 'shared folder' : dir); }
+    var crumb = $('crumb');
+    if(crumb){ crumb.style.display = ''; crumb.textContent = '📂'.replace('📂','') + ($('pcSMBShare').value.trim() || 'Shared folder') + (dir === '.' ? '' : ' / ' + dir); }
+    pcSMBEntries = Array.isArray(message.entries) ? message.entries : [];
+    pcSMBSelectedFile = null;
+    renderPCSMBEntries();
+    $('pcSMBUp').disabled = !pcSMBConnected || dir === '.' || dir === '';
+    syncFileTransferButtons();
+    setPCSMBStatus(pcSMBEntries.length + ' item(s). Tap Download next to a file to save it.');
+    return;
+  }
+  if(message.cmd === 'pc_smb_error'){
+    if(message.request === 'pc_smb_connect'){
+      pcSMBConnecting = false;
+      $('pcSMBConnect').disabled = false;
+    }
+    setPCSMBStatus(plainSmbError(message.error));
+  }
+}
+
+function resetPCSMBState(message){
+  pcSMBConnected = false; pcSMBConnecting = false; pcSMBSelectedFile = null; pcSMBEntries = [];
+  $('pcSMBConnect').disabled = !sess.dc || sess.dc.readyState !== 'open';
+  $('pcSMBDisconnect').disabled = true;
+  $('pcSMBBrowse').disabled = true;
+  $('pcSMBUp').disabled = true;
+  $('pcSMBFiles').replaceChildren();
+  $('pcSMBPassword').value = '';
+  syncFileTransferButtons();
+  setPCSMBStatus(message);
+}
+
+function renderPCSMBEntries(){
+  var container = $('pcSMBFiles');
+  container.replaceChildren();
+  var dir = String($('pcSMBPath').value || '.');
+  if(dir !== '.' && dir !== ''){
+    var back = document.createElement('div');
+    back.className = 'tile';
+    back.setAttribute('role', 'listitem');
+    back.innerHTML = '<svg viewBox="0 0 48 48" fill="none"><path d="M10 22 L24 10 L38 22" stroke="#0d2454" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 22 v14 h16 V22" stroke="#0d2454" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg><div class="fname">Back</div><div class="fsize">Up one folder</div>';
+    back.addEventListener('click', movePCSMBUp);
+    container.append(back);
+  }
+  pcSMBEntries.forEach(function(item){
+    if(!item || item.isLink){ return; }
+    var tile = document.createElement('div');
+    tile.className = 'tile';
+    tile.setAttribute('role', 'listitem');
+    var name = String(item.name || '');
+    if(item.isDir){
+      tile.innerHTML = '<svg viewBox="0 0 48 48" fill="none"><path d="M6 12 a4 4 0 0 1 4-4 h8 l4 5 h16 a4 4 0 0 1 4 4 v17 a4 4 0 0 1-4 4 H10 a4 4 0 0 1-4-4 z" fill="#f7c948" stroke="#d9a514" stroke-width="2"/></svg><div class="fname"></div>';
+      tile.querySelector('.fname').textContent = name;
+      tile.addEventListener('click', function(){
+        listPCSMBDirectory(joinPCSMBPath($('pcSMBPath').value, name));
+      });
+    } else {
+      var p = joinPCSMBPath($('pcSMBPath').value, name);
+      tile.innerHTML = '<svg viewBox="0 0 48 48" fill="none"><path d="M12 6 h14 l10 10 v26 a2 2 0 0 1-2 2 H12 a2 2 0 0 1-2-2 V8 a2 2 0 0 1 2-2 z" fill="#fff" stroke="#7a8798" stroke-width="2"/><path d="M26 6 v10 h10" fill="#eef1f4" stroke="#7a8798" stroke-width="2"/></svg><div class="fname"></div><div class="fsize"></div>';
+      tile.querySelector('.fname').textContent = name;
+      tile.querySelector('.fsize').textContent = fileSize(item.size);
+      tile.addEventListener('click', function(){
+        tile.classList.add('downloading');
+        pcSMBSelectedFile = { path: p, name: name || 'pc-file.bin' };
+        startPCSMBDownload();
+      });
+    }
+    container.append(tile);
+  });
+}
+
+function joinPCSMBPath(parent, name){
+  var base = String(parent || '.').replace(/[\\/]+$/, '');
+  return (!base || base === '.') ? String(name) : base + '\\' + String(name);
+}
+
+function listPCSMBDirectory(value){
+  var path = String(value || '.').trim() || '.';
+  if(!sendPCSMB('pc_smb_list', { path: path })){ return; }
+  setPCSMBStatus('Reading ' + path + '…');
+}
+
+function movePCSMBUp(){
+  var current = String($('pcSMBPath').value || '.').replace(/[\\/]+$/, '');
+  if(!current || current === '.'){ return; }
+  var parent = current.replace(/[\\/][^\\/]+$/, '') || '.';
+  listPCSMBDirectory(parent);
+}
+
+function startPCSMBDownload(){
+  if(xfer.dl || !pcSMBConnected || !pcSMBSelectedFile){ return; }
+  if(!sess.dc || sess.dc.readyState !== 'open'){ setPCSMBDownloadStatus('Connect to your nanodo first.'); return; }
+  var selected = pcSMBSelectedFile;
+  var id = xferId();
+  syncFileTransferButtons();
+  setPCSMBDownloadStatus('Requesting ' + selected.name + ' from the PC share…');
+  if(!sendPCSMB('pc_smb_download', { path: selected.path, transferId: id })){
+    setPCSMBDownloadStatus('Connect to your nanodo first.');
+  }
+}
+
+/* Remember your PC details on this phone, so you only fill them once. */
+(function(){
+  try {
+    var saved = JSON.parse(localStorage.getItem('nd26smb') || '{}');
+    if(saved.device){ $('fDevice').value = saved.device; }
+    if(saved.host){ $('pcSMBHost').value = saved.host; }
+    if(saved.share){ $('pcSMBShare').value = saved.share; }
+    if(saved.user){ $('pcSMBUser').value = saved.user; }
+    if(saved.pass){
+      $('pcSMBPassword').value = saved.pass;
+      var row = $('pwRow'); if(row){ row.style.display = 'none'; }
+      var note = $('pwSaved'); if(note){ note.style.display = ''; }
+    }
+  } catch(e){}
+})();
+function savePCDetails(){
+  try {
+    localStorage.setItem('nd26smb', JSON.stringify({
+      device: $('fDevice').value.trim(),
+      host: $('pcSMBHost').value.trim(),
+      share: $('pcSMBShare').value.trim(),
+      user: $('pcSMBUser').value.trim(),
+      pass: $('pcSMBPassword').value
+    }));
+  } catch(e){}
+}
+
+/* ---------- wire up ---------- */
+/* v9: Safari closes the channel while the page is in the background.
+   Reconnect the moment the page is visible again. */
+document.addEventListener('visibilitychange', function(){
+  if(!document.hidden){ tryReconnectNow(); }
+});
+window.addEventListener('pageshow', tryReconnectNow);
+window.addEventListener('focus', tryReconnectNow);
+window.addEventListener('online', tryReconnectNow);
+
+$('btnConnect').addEventListener('click', connectSession);
+$('btnDisconnect').addEventListener('click', disconnectSession);
+$('pcSMBConnect').addEventListener('click', function(){
+  var host = $('pcSMBHost').value.trim();
+  var share = $('pcSMBShare').value.trim();
+  var root = '.';
+  var domain = '';
+  var user = $('pcSMBUser').value.trim();
+  var pass = $('pcSMBPassword').value;
+  var missing = [];
+  if(!host){ missing.push('PC address'); }
+  if(!share){ missing.push('Share name'); }
+  if(!user){ missing.push('Windows username'); }
+  if(!pass){ missing.push('Windows password'); }
+  if(missing.length){
+    setPCSMBStatus('Still missing: ' + missing.join(', ') + '.');
+    return;
+  }
+  if(pcSMBConnecting){ return; }
+  savedSMB = { host: host, share: share, user: user, pass: pass, path: '.' };
+  savePCDetails();
+  pcSMBConnecting = true;
+  $('pcSMBConnect').disabled = true;
+  setPCSMBStatus('Connecting to ' + host + ' / ' + share + '…');
+  sendPCSMB('pc_smb_connect', { host: host, share: share, rootPath: root,
+    domain: domain, username: user, password: pass });
+});
+$('pcSMBDisconnect').addEventListener('click', function(){
+  stopReconnect();
+  sendPCSMB('pc_smb_disconnect', {});
+});
+$('pcSMBBrowse').addEventListener('click', function(){
+  listPCSMBDirectory($('pcSMBPath').value);
+});
+$('pcSMBUp').addEventListener('click', movePCSMBUp);
+$('pcSMBDownload').addEventListener('click', startPCSMBDownload);
+$('pcSMBDownloadCancel').addEventListener('click', cancelDownload);
+</script>
+</body>
+</html>
