@@ -1,0 +1,9 @@
+{
+  "enabled": false,
+  "broker": "ssl://broker.example.com:8883",
+  "username": "YOUR_MQTT_USERNAME",
+  "passwordFile": "/usr/local/bin/mqtt.password",
+  "caFile": "/usr/local/bin/ca.pem",
+  "telemetrySeconds": 60,
+  "socketPath": "/tmp/nanodo-mqtt-events.sock"
+}
