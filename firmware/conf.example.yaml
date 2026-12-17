@@ -1,0 +1,9 @@
+# ND-26 SMB firmware configuration example.
+# Copy to /usr/local/bin/conf.yaml on the nanodo and fill in your own values.
+sn: "YOUR_DEVICE_ID"          # chip ID, also shown on the OLED
+dev: "/dev/ttyS1"
+baudrate: 115200
+vidSrc: "mipi"
+rtcssURL: "wss://agent.nanodo.ai/signaling"
+signalingKey: "YOUR_SIGNALING_KEY"   # required; firmware exits if missing
+rtspURL: ""
