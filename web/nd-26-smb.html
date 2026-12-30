@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ND-26 SMB — Download files from your PC</title>
 <!--
-  ND-26 SMB · web v11 (2026-12-29): each user fills in their own nanodo number (Device ID) once; the page remembers it on that phone/browser (localStorage) and fills it in automatically after that. PC address, username and share are also filled in by the user and remembered. — Windows Details view: one row per item (Name / Date modified / Type / Size), folders first; tap a folder to open it, tap a file to download it.
+  ND-26 SMB · web v12 (2026-12-29): each user fills in their own nanodo number (Device ID) once; the page remembers it on that phone/browser (localStorage) and fills it in automatically after that. PC address, username and share are also filled in by the user and remembered. — Windows Details view: one row per item (Name / Date modified / Type / Size), folders first; tap a folder to open it, tap a file to download it.
   Standalone SMB-only page for the nd-26-smb firmware. No video panels.
   Needs ./ayame.js next to this file (same Ayame signaling library the
   nanodo video page uses). No other vendor files needed — no MQTT.
@@ -74,7 +74,7 @@
 </head>
 <body>
 <header>
-  <h1>ND-26 SMB <span class="ver">web v11</span></h1>
+  <h1>ND-26 SMB <span class="ver">web v12</span></h1>
   <p>Get files from your Windows PC, through your nanodo.</p>
 </header>
 <main>
@@ -103,10 +103,9 @@
   <input id="pcSMBShare" value="" placeholder="e.g. MyShare" autocomplete="off">
   <div id="pwRow">
     <label for="pcSMBPassword">Windows password</label>
-    <input id="pcSMBPassword" type="password" autocomplete="current-password">
-    <p class="note">Fill it once — your phone remembers it after that.</p>
+    <input id="pcSMBPassword" type="password" autocomplete="off">
+    <p class="note">Your password is never remembered by this page. Type it each time you open the page.</p>
   </div>
-  <p class="note" id="pwSaved" style="display:none">Password remembered on this phone.</p>
   <div class="row">
     <button id="pcSMBConnect" type="button" class="primary" disabled>Show my files</button>
     <button id="pcSMBDisconnect" type="button" disabled style="display:none">Disconnect</button>
@@ -684,10 +683,11 @@ function startPCSMBDownload(){
     if(saved.host){ $('pcSMBHost').value = saved.host; }
     if(saved.share){ $('pcSMBShare').value = saved.share; }
     if(saved.user){ $('pcSMBUser').value = saved.user; }
+    /* v12: never remember the password. Purge any password an older
+       version saved, so a wrong one cannot stick forever. */
     if(saved.pass){
-      $('pcSMBPassword').value = saved.pass;
-      var row = $('pwRow'); if(row){ row.style.display = 'none'; }
-      var note = $('pwSaved'); if(note){ note.style.display = ''; }
+      delete saved.pass;
+      localStorage.setItem('nd26smb', JSON.stringify(saved));
     }
   } catch(e){}
 })();
@@ -697,8 +697,7 @@ function savePCDetails(){
       device: $('fDevice').value.trim(),
       host: $('pcSMBHost').value.trim(),
       share: $('pcSMBShare').value.trim(),
-      user: $('pcSMBUser').value.trim(),
-      pass: $('pcSMBPassword').value
+      user: $('pcSMBUser').value.trim()
     }));
   } catch(e){}
 }
