@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ND-26 SMB — Download files from your PC</title>
 <!--
-  ND-26 SMB · web v9 (2026-12-09), open-source edition (2026-12-16): personal defaults removed; Device ID, PC address, username and share are filled in by the user and remembered on their phone. — folder view like Windows / a phone file app: big file tiles, tap a file to download it, tap a folder to open it.
+  ND-26 SMB · web v10 (2026-12-29): each user fills in their own nanodo number (Device ID) once; the page remembers it on that phone/browser (localStorage) and fills it in automatically after that. PC address, username and share are also filled in by the user and remembered. — folder view like Windows / a phone file app: big file tiles, tap a file to download it, tap a folder to open it.
   Standalone SMB-only page for the nd-26-smb firmware. No video panels.
   Needs ./ayame.js next to this file (same Ayame signaling library the
   nanodo video page uses). No other vendor files needed — no MQTT.
@@ -66,16 +66,16 @@
 </head>
 <body>
 <header>
-  <h1>ND-26 SMB <span class="ver">web v9</span></h1>
+  <h1>ND-26 SMB <span class="ver">web v10</span></h1>
   <p>Get files from your Windows PC, through your nanodo.</p>
 </header>
 <main>
 
 <section class="card">
   <h2>1 · Connect to your nanodo</h2>
-  <label for="fDevice">Your nanodo Device ID</label>
-  <input id="fDevice" value="" placeholder="Shown on the nanodo OLED, e.g. 18561c0f0143c" autocomplete="off">
-  <p class="note">Power on the nanodo and read the Device ID from its OLED screen. Your phone remembers it after the first time.</p>
+  <label for="fDevice">Your nanodo number (Device ID)</label>
+  <input id="fDevice" value="" placeholder="Shown on the nanodo OLED" autocomplete="off">
+  <p class="note">Every nanodo has its own number. Read yours from the nanodo OLED screen and fill it in once — this page remembers it forever on this phone/browser, so you never type it again.</p>
   <input id="fSignal" type="hidden" value="wss://agent.nanodo.ai/signaling">
   <div class="row">
     <button id="btnConnect" type="button" class="primary">Connect</button>
@@ -657,6 +657,10 @@ function savePCDetails(){
     }));
   } catch(e){}
 }
+
+/* v10: remember the nanodo number the moment it is filled in. */
+$('fDevice').addEventListener('input', savePCDetails);
+$('fDevice').addEventListener('change', savePCDetails);
 
 /* ---------- wire up ---------- */
 /* v9: Safari closes the channel while the page is in the background.
