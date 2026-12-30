@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ND-26 SMB — Download files from your PC</title>
 <!--
-  ND-26 SMB · web v10 (2026-12-29): each user fills in their own nanodo number (Device ID) once; the page remembers it on that phone/browser (localStorage) and fills it in automatically after that. PC address, username and share are also filled in by the user and remembered. — folder view like Windows / a phone file app: big file tiles, tap a file to download it, tap a folder to open it.
+  ND-26 SMB · web v11 (2026-12-29): each user fills in their own nanodo number (Device ID) once; the page remembers it on that phone/browser (localStorage) and fills it in automatically after that. PC address, username and share are also filled in by the user and remembered. — Windows Details view: one row per item (Name / Date modified / Type / Size), folders first; tap a folder to open it, tap a file to download it.
   Standalone SMB-only page for the nd-26-smb firmware. No video panels.
   Needs ./ayame.js next to this file (same Ayame signaling library the
   nanodo video page uses). No other vendor files needed — no MQTT.
@@ -54,19 +54,27 @@
   ol.steps { margin: 8px 0 0; padding-left: 20px; font-size: 14px; }
   ol.steps li { margin: 4px 0; }
   .crumb { font-size: 15px; font-weight: 600; color: #0d2454; margin: 12px 0 4px; }
-  .folderview { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 8px; }
-  .tile { background: #f7f9fc; border: 1px solid #dfe4ea; border-radius: 10px; padding: 14px 10px 12px;
-    text-align: center; cursor: pointer; }
-  .tile:active { background: #e8eef7; }
-  .tile svg { width: 44px; height: 44px; display: block; margin: 0 auto 8px; }
-  .tile .fname { font-size: 14px; font-weight: 600; word-break: break-all; }
-  .tile .fsize { font-size: 12px; color: #5a6b80; margin-top: 3px; }
-  .tile.downloading { opacity: .55; }
+  .folderview { display: block; overflow-x: auto; margin-top: 8px;
+    border: 1px solid #dfe4ea; border-radius: 8px; background: #fff; }
+  .details { min-width: 560px; font-size: 14px; }
+  .dhead, .drow { display: grid; grid-template-columns: minmax(220px, 1fr) 150px 120px 90px;
+    align-items: center; column-gap: 12px; padding: 7px 10px; }
+  .dhead { font-size: 12px; color: #5a6b80; background: #f2f5f9;
+    border-bottom: 1px solid #dfe4ea; }
+  .drow { border-top: 1px solid #edf1f5; cursor: pointer; }
+  .drow:first-of-type { border-top: none; }
+  .drow:hover, .drow:active { background: #e8eef7; }
+  .drow .dname { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .drow .dname span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .drow svg { width: 20px; height: 20px; flex: none; }
+  .drow .dmeta { color: #33415a; white-space: nowrap; }
+  .drow .dsize { text-align: right; }
+  .drow.downloading { opacity: .55; }
 </style>
 </head>
 <body>
 <header>
-  <h1>ND-26 SMB <span class="ver">web v10</span></h1>
+  <h1>ND-26 SMB <span class="ver">web v11</span></h1>
   <p>Get files from your Windows PC, through your nanodo.</p>
 </header>
 <main>
@@ -566,39 +574,76 @@ function renderPCSMBEntries(){
   var container = $('pcSMBFiles');
   container.replaceChildren();
   var dir = String($('pcSMBPath').value || '.');
-  if(dir !== '.' && dir !== ''){
-    var back = document.createElement('div');
-    back.className = 'tile';
-    back.setAttribute('role', 'listitem');
-    back.innerHTML = '<svg viewBox="0 0 48 48" fill="none"><path d="M10 22 L24 10 L38 22" stroke="#0d2454" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 22 v14 h16 V22" stroke="#0d2454" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg><div class="fname">Back</div><div class="fsize">Up one folder</div>';
-    back.addEventListener('click', movePCSMBUp);
-    container.append(back);
+  var table = document.createElement('div');
+  table.className = 'details';
+  var head = document.createElement('div');
+  head.className = 'dhead';
+  ['Name', 'Date modified', 'Type', 'Size'].forEach(function(label){
+    var cell = document.createElement('div');
+    cell.textContent = label;
+    if(label === 'Size'){ cell.className = 'dsize'; }
+    head.append(cell);
+  });
+  table.append(head);
+  function addRow(icon, name, date, type, size, onClick){
+    var row = document.createElement('div');
+    row.className = 'drow';
+    row.setAttribute('role', 'listitem');
+    var nameCell = document.createElement('div');
+    nameCell.className = 'dname';
+    nameCell.innerHTML = icon;
+    var nameText = document.createElement('span');
+    nameText.textContent = name;
+    nameText.title = name;
+    nameCell.append(nameText);
+    row.append(nameCell);
+    [date, type, size].forEach(function(value, i){
+      var cell = document.createElement('div');
+      cell.className = 'dmeta' + (i === 2 ? ' dsize' : '');
+      cell.textContent = value;
+      row.append(cell);
+    });
+    row.addEventListener('click', onClick);
+    table.append(row);
+    return row;
   }
-  pcSMBEntries.forEach(function(item){
-    if(!item || item.isLink){ return; }
-    var tile = document.createElement('div');
-    tile.className = 'tile';
-    tile.setAttribute('role', 'listitem');
+  var folderIcon = '<svg viewBox="0 0 48 48" fill="none"><path d="M6 12 a4 4 0 0 1 4-4 h8 l4 5 h16 a4 4 0 0 1 4 4 v17 a4 4 0 0 1-4 4 H10 a4 4 0 0 1-4-4 z" fill="#f7c948" stroke="#d9a514" stroke-width="2"/></svg>';
+  var fileIcon = '<svg viewBox="0 0 48 48" fill="none"><path d="M12 6 h14 l10 10 v26 a2 2 0 0 1-2 2 H12 a2 2 0 0 1-2-2 V8 a2 2 0 0 1 2-2 z" fill="#fff" stroke="#7a8798" stroke-width="2"/><path d="M26 6 v10 h10" fill="#eef1f4" stroke="#7a8798" stroke-width="2"/></svg>';
+  if(dir !== '.' && dir !== ''){
+    addRow(folderIcon, '..', '', 'File folder', '', movePCSMBUp);
+  }
+  var entries = pcSMBEntries.filter(function(item){ return item && !item.isLink; }).slice();
+  entries.sort(function(a, b){
+    if(!!a.isDir !== !!b.isDir){ return a.isDir ? -1 : 1; }
+    return String(a.name || '').localeCompare(String(b.name || ''), undefined, {numeric: true, sensitivity: 'base'});
+  });
+  entries.forEach(function(item){
     var name = String(item.name || '');
+    var date = '';
+    if(item.modTime){
+      var d = new Date(item.modTime);
+      if(!isNaN(d.getTime())){
+        var pad = function(n){ return (n < 10 ? '0' : '') + n; };
+        date = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+          ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+      }
+    }
     if(item.isDir){
-      tile.innerHTML = '<svg viewBox="0 0 48 48" fill="none"><path d="M6 12 a4 4 0 0 1 4-4 h8 l4 5 h16 a4 4 0 0 1 4 4 v17 a4 4 0 0 1-4 4 H10 a4 4 0 0 1-4-4 z" fill="#f7c948" stroke="#d9a514" stroke-width="2"/></svg><div class="fname"></div>';
-      tile.querySelector('.fname').textContent = name;
-      tile.addEventListener('click', function(){
+      addRow(folderIcon, name, date, 'File folder', '', function(){
         listPCSMBDirectory(joinPCSMBPath($('pcSMBPath').value, name));
       });
     } else {
       var p = joinPCSMBPath($('pcSMBPath').value, name);
-      tile.innerHTML = '<svg viewBox="0 0 48 48" fill="none"><path d="M12 6 h14 l10 10 v26 a2 2 0 0 1-2 2 H12 a2 2 0 0 1-2-2 V8 a2 2 0 0 1 2-2 z" fill="#fff" stroke="#7a8798" stroke-width="2"/><path d="M26 6 v10 h10" fill="#eef1f4" stroke="#7a8798" stroke-width="2"/></svg><div class="fname"></div><div class="fsize"></div>';
-      tile.querySelector('.fname').textContent = name;
-      tile.querySelector('.fsize').textContent = fileSize(item.size);
-      tile.addEventListener('click', function(){
-        tile.classList.add('downloading');
+      var dot = name.lastIndexOf('.');
+      var type = dot > 0 ? name.slice(dot + 1).toUpperCase() + ' File' : 'File';
+      addRow(fileIcon, name, date, type, fileSize(item.size), function(){
+        this.classList.add('downloading');
         pcSMBSelectedFile = { path: p, name: name || 'pc-file.bin' };
         startPCSMBDownload();
       });
     }
-    container.append(tile);
   });
+  container.append(table);
 }
 
 function joinPCSMBPath(parent, name){
